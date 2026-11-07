@@ -31,6 +31,10 @@ class MQTTClient:
         self.lw_msg = None
         self.lw_qos = 0
         self.lw_retain = False
+        # Socket timeout (seconds) applied to every blocking operation; None blocks forever
+        self.timeout = None
+        # Pings sent without a PINGRESP back; lets the caller detect a dead connection
+        self.ping_outstanding = 0
 
     def _send_str(self, s):
         self.sock.write(struct.pack("!H", len(s)))
@@ -57,9 +61,20 @@ class MQTTClient:
         self.lw_qos = qos
         self.lw_retain = retain
 
-    def connect(self, clean_session=True):
-        self.sock = socket.socket()
+    def connect(self, clean_session=True, timeout=None):
+        # Never leak a previous socket (lwIP only has a handful)
+        self.close()
+        self.timeout = timeout
         addr = socket.getaddrinfo(self.server, self.port)[0][-1]
+        self.sock = socket.socket()
+        try:
+            return self._connect(addr, clean_session)
+        except Exception:
+            self.close()
+            raise
+
+    def _connect(self, addr, clean_session):
+        self.sock.settimeout(self.timeout)
         self.sock.connect(addr)
         if self.ssl:
             import ussl
@@ -99,18 +114,32 @@ class MQTTClient:
             self._send_str(self.user)
             self._send_str(self.pswd)
         resp = self.sock.read(4)
-        assert resp[0] == 0x20 and resp[1] == 0x02
+        if not resp or len(resp) < 4 or resp[0] != 0x20 or resp[1] != 0x02:
+            raise MQTTException("Bad CONNACK: %r" % (resp,))
         if resp[3] != 0:
-            print(resp)
             raise MQTTException(resp[3])
+        self.ping_outstanding = 0
         return resp[2] & 1
 
+    # Close the socket without talking to the broker (safe on a dead connection)
+    def close(self):
+        if self.sock is not None:
+            try:
+                self.sock.close()
+            except Exception:
+                pass
+            self.sock = None
+
     def disconnect(self):
-        self.sock.write(b"\xe0\0")
-        self.sock.close()
+        try:
+            if self.sock is not None:
+                self.sock.write(b"\xe0\0")
+        finally:
+            self.close()
 
     def ping(self):
         self.sock.write(b"\xc0\0")
+        self.ping_outstanding += 1
 
     def publish(self, topic, msg, retain=False, qos=0):
         pkt = bytearray(b"\x30\0\0\0")
@@ -172,7 +201,8 @@ class MQTTClient:
     # messages processed internally.
     def wait_msg(self):
         res = self.sock.read(1)
-        self.sock.setblocking(True)
+        # Restore the timeout (check_msg makes the socket non-blocking)
+        self.sock.settimeout(self.timeout)
         if res is None:
             return None
         if res == b"":
@@ -180,6 +210,7 @@ class MQTTClient:
         if res == b"\xd0":  # PINGRESP
             sz = self.sock.read(1)[0]
             assert sz == 0
+            self.ping_outstanding = 0
             return None
         op = res[0]
         if op & 0xf0 != 0x30:

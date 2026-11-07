@@ -1,140 +1,141 @@
 import math
 from machine import I2C, Pin
-from time import ticks_ms
+from time import ticks_ms, ticks_diff, sleep_ms, sleep_us
 from lib.external.ADS1115 import ADS1115
 from lib.Mux16 import Mux16
-from constants.constants import CALIBRATION_DATA_1, CALIBRATION_DATA_2, CT_OFFSET, USE_CALIBRATION, get_debug, CT_MULTIPLIER
+from constants.constants import (get_debug, CT_TURNS, BURDEN_OHMS, ADS_GAIN, ADS_RATE, SAMPLE_WINDOW_MS,
+                                 NOISE_FLOOR_A, CAL_GAIN, CHANNEL_CAL_GAIN)
 
 d_print = get_debug("ADS")
 
+SCL_PIN = 5
+SDA_PIN = 4
+
+# ADS1115 addresses: ADDR -> GND, VCC, SDA, SCL
+ADS_ADDRESSES = (0x48, 0x49, 0x4A, 0x4B)
+
+# ADS1115 full-scale voltage for each ADS_GAIN index
+FULL_SCALE_V = (6.144, 4.096, 2.048, 1.024, 0.512, 0.256)
+
+# Free a bus left stuck by a brownout: a slave holding SDA low mid-byte is released by clocking
+# SCL up to 9 times, then a STOP condition is sent.
+def _recover_i2c_bus():
+    sda = Pin(SDA_PIN, Pin.IN, Pin.PULL_UP)
+    scl = Pin(SCL_PIN, Pin.OUT)
+    scl.value(1)
+    sleep_us(5)
+    for _ in range(9):
+        if sda.value():
+            break
+        scl.value(0)
+        sleep_us(5)
+        scl.value(1)
+        sleep_us(5)
+    scl.value(0)
+    sleep_us(5)
+    sda = Pin(SDA_PIN, Pin.OUT)
+    sda.value(0)
+    sleep_us(5)
+    scl.value(1)
+    sleep_us(5)
+    sda.value(1)
+    sleep_us(5)
+
 # Attempt to define an ADS
-def __get_ads(address, i2c):
+def _get_ads(address, i2c):
     try:
-        ads = ADS1115(i2c, address, 4)
-        ads.read(channel1=0, channel2=1)
+        ads = ADS1115(i2c, address, ADS_GAIN)
+        ads.read(rate=ADS_RATE, channel1=0, channel2=1)
         return ads
-    except:
-        d_print(f"ADS addressed with {str(address)} unavaliable")
+    except Exception as e:
+        d_print("ADS addressed with %s unavailable: %s", hex(address), e)
         return None
     
     
-# Calculate RMS
+# Calculate RMS of the AC component (DC offset removed before squaring)
 def calculate_rms(data):
     if not data:
         return 0
-    squared_sum = sum(x * x for x in data)
-    return (math.sqrt(squared_sum / len(data)))
+    mean = sum(data) / len(data)
+    squared_sum = sum((x - mean) * (x - mean) for x in data)
+    return math.sqrt(squared_sum / len(data))
 
-def linear_filter(raw_voltage):
-    if USE_CALIBRATION:
-        amperage_pt1, voltage_pt1 = CALIBRATION_DATA_1
-        amperage_pt2, voltage_pt2 = CALIBRATION_DATA_2 
+# RMS ADC counts -> RMS amps on the CT primary: burden volts / burden ohms × turns ratio
+def counts_to_amps(rms_counts):
+    volts = rms_counts * FULL_SCALE_V[ADS_GAIN] / 32768
+    return volts / BURDEN_OHMS * CT_TURNS
 
-        # Calculate the slope (gain) of the linear relationship (Amps per Volt).
-        slope = (amperage_pt2 - amperage_pt1) / (voltage_pt2 - voltage_pt1)
 
-        # Calculate the y-intercept (offset) of the linear relationship (Amps).
-        offset = -slope * voltage_pt1
+# Noise adds in quadrature (RMS² = signal² + noise²), so remove it the same way. A plain
+# subtraction would under-read every real load by NOISE_FLOOR_A.
+def remove_noise(amps):
+    if amps <= NOISE_FLOOR_A:
+        return 0.0
+    return math.sqrt(amps * amps - NOISE_FLOOR_A * NOISE_FLOOR_A)
 
-        # Apply the linear transformation to get the calibrated current.
-        calibrated_current = (slope * raw_voltage) + offset
 
-        return calibrated_current
-    else:
-        # Apply the generic multiplier
-        amps = (raw_voltage * CT_MULTIPLIER) - CT_OFFSET
-        
-        if amps < 0:
-            amps = 0
-            
-        return amps
+# Full conversion for one channel
+def to_amps(rms_counts, device, pin):
+    amps = remove_noise(counts_to_amps(rms_counts))
+    return amps * CAL_GAIN * CHANNEL_CAL_GAIN.get((device, pin), 1.0)
 
 class CurrentReader:
-    def __init__(self):
-        # Configure I2C
-        i2c = I2C(0, scl=Pin(5), sda=Pin(4), freq=400000)
+    def __init__(self, tick=None, probe_attempts=5):
+        tick = tick or (lambda: None)
 
-        # Check for and enable ADS addressed on Ground
-        d_print("Checking for ADS addressed with 0x48 (ADDR -> GND)")
-        self.ads_0 = __get_ads(0x48, i2c)
-
-        # Check for and enable ADS addressed on VCC
-        d_print("Checking for ADS addressed with 0x49 (ADDR -> VCC)")
-        self.ads_1 = __get_ads(0x49, i2c)
-
-        # Check for and enable ADS addressed on SDA
-        d_print("Checking for ADS addressed with 0x4A (ADDR -> SDA)")
-        self.ads_2 = __get_ads(0x4A, i2c)
-
-        # Check for and enable ADS addressed on SCL
-        d_print("Checking for ADS addressed with 0x4B (ADDR -> SCL)")
-        self.ads_3 = __get_ads(0x4B, i2c)
+        # ADS boards can come up after the Pico (slow power ramp after an outage), so retry the probe
+        self.ads = [None] * len(ADS_ADDRESSES)
+        for attempt in range(probe_attempts):
+            _recover_i2c_bus()
+            # Configure I2C
+            i2c = I2C(0, scl=Pin(SCL_PIN), sda=Pin(SDA_PIN), freq=400000)
+            for i, address in enumerate(ADS_ADDRESSES):
+                d_print("Checking for ADS addressed with %s", hex(address))
+                self.ads[i] = _get_ads(address, i2c)
+            if self.get_active():
+                break
+            d_print("No ADS found (attempt %d of %d)", attempt + 1, probe_attempts)
+            tick()
+            sleep_ms(1000)
+            tick()
 
         # Configure Mux
         self.mux = Mux16(18, 19, 20, 21)
 
     # Return which ADSs are active
     def get_active(self):
-        final = []
-        # If we have ADS 0
-        if self.ads_0 is not None: final.append(0)
-        
-        # If we have ADS 1
-        if self.ads_1 is not None: final.append(1)
-        
-        # If we have ADS 2
-        if self.ads_2 is not None: final.append(2)
-        
-        # If we have ADS 3
-        if self.ads_3 is not None: final.append(3)
-
-        return final
+        return [i for i, ads in enumerate(self.ads) if ads is not None]
 
     def read_next(self):
         # Next Mux
         self.mux.next()
 
+        # Throw away one conversion per ADS so the mux switch has settled
+        for ads in self.ads:
+            if ads is not None:
+                ads.read(rate=ADS_RATE, channel1=0, channel2=1)
+
         # Record Start time
         start_time = ticks_ms()
 
-        # Lists to store raw readings for each ADS
-        readings_0 = []
-        readings_1 = []
-        readings_2 = []
-        readings_3 = []
+        # Raw readings for each ADS
+        readings = [[] for _ in self.ads]
 
-        # Loop until returned
-        while ticks_ms() - start_time <= 500:
-            if self.ads_0 is not None:
-                readings_0.append(self.ads_0.read(channel1=0, channel2=1))
-            if self.ads_1 is not None:
-                readings_1.append(self.ads_1.read(channel1=0, channel2=1))
-            if self.ads_2 is not None:
-                readings_2.append(self.ads_2.read(channel1=0, channel2=1))
-            if self.ads_3 is not None:
-                readings_3.append(self.ads_3.read(channel1=0, channel2=1))
-                
+        # Sample for a whole number of mains cycles
+        while ticks_diff(ticks_ms(), start_time) < SAMPLE_WINDOW_MS:
+            for i, ads in enumerate(self.ads):
+                if ads is not None:
+                    readings[i].append(ads.read(rate=ADS_RATE, channel1=0, channel2=1))
+
         final = []
         pin = self.mux.get_active()
-        
-        # If we have ADS 0, calc and append
-        if self.ads_0 is not None and readings_0:
-            rms_0 = calculate_rms(readings_0)
-            final.append({"device": 0, "pin": pin, "current": linear_filter(rms_0)})
-            
-        # If we have ADS 1, calc and append
-        if self.ads_1 is not None and readings_1:
-            rms_1 = calculate_rms(readings_1)
-            final.append({"device": 1, "pin": pin, "current": linear_filter(rms_1)})
-            
-        # If we have ADS 2, calc and append
-        if self.ads_2 is not None and readings_2:
-            rms_2 = calculate_rms(readings_2)
-            final.append({"device": 2, "pin": pin, "current": linear_filter(rms_2)})
-            
-        # If we have ADS 3, calc and append
-        if self.ads_3 is not None and readings_3:
-            rms_3 = calculate_rms(readings_3)
-            final.append({"device": 3, "pin": pin, "current": linear_filter(rms_3)})
+
+        # Calc and append for each ADS we have
+        for i, ads in enumerate(self.ads):
+            if ads is not None and readings[i]:
+                rms = calculate_rms(readings[i])
+                amps = to_amps(rms, i, pin)
+                d_print("ADS %s pin %s: %s samples, %s counts RMS -> %s A", i, pin, len(readings[i]), rms, amps)
+                final.append({"device": i, "pin": pin, "current": amps})
 
         return final

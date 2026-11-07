@@ -15,8 +15,11 @@ STATIC=None
 #     "ip": "10.0.0.2",
 #     "subnet": "255.255.255.0",
 #     "gateway": "10.0.0.1",
-#     "dns": "1.1.1.1"
+#     "DNS": "1.1.1.1"
 # }
+
+# Optional: two-letter WiFi regulatory country code (e.g. "US"). Leave as None for the firmware default.
+COUNTRY=None
 
 ################### MQTT SETTINGS ###################
 MQTT = {
@@ -26,3 +29,9 @@ MQTT = {
     "username": "test",
     "password": "test"
 }
+
+################### OTA UPDATES ###################
+# Shared key that signs update commands (tools/ota_push.py uses the same secrets.py).
+# Generate one with: python -c "import secrets; print(secrets.token_hex(32))"
+# Leave as None to disable over-the-air updates.
+OTA_KEY=None

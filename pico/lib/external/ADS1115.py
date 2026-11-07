@@ -162,8 +162,13 @@ class ADS1115:
                              _CPOL_ACTVLOW | _CMODE_TRAD | _RATES[rate] |
                              _MODE_SINGLE | _OS_SINGLE | _GAINS[self.gain] |
                              _CHANNELS[(channel1, channel2)]))
+        # Fine-grained poll (an 860 SPS conversion takes ~1.2 ms), bounded so a glitched/unpowered
+        # chip raises instead of spinning until the watchdog fires
+        start = time.ticks_ms()
         while not self._read_register(_REGISTER_CONFIG) & _OS_NOTBUSY:
-            time.sleep_ms(1)
+            if time.ticks_diff(time.ticks_ms(), start) > 100:
+                raise OSError("ADS1115 0x%02x conversion timeout" % self.address)
+            time.sleep_us(50)
         res = self._read_register(_REGISTER_CONVERT)
         return res if res < 32768 else res - 65536
 

@@ -24,9 +24,8 @@ def get_bin(x):
 d_print = get_debug("Mux16")
 
 class Mux16:
-    current = 0
-
     def __init__(self, pin_0, pin_1, pin_2, pin_3):
+        self.current = 0
         # Debug
         d_print("Initilizing Muxer")
 
@@ -48,11 +47,11 @@ class Mux16:
 
     # Call up an input
     def mux(self, input):
-        if input > 15: 
+        if input < 0 or input > 15:
             self.current = 0
         else:
             self.current = input
-        d_print(f"Calling up {self.current}")
+        d_print("Calling up %s", self.current)
         input_binary = get_bin(self.current)
         self.s0.value(int(input_binary[3]))
         self.s1.value(int(input_binary[2]))
