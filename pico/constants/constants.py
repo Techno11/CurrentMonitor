@@ -3,7 +3,7 @@
 DEBUG = False
 
 # Software Version
-VERSION = "0.1.2"
+VERSION = "0.1.3"
 
 ############################ Current measurement ############################
 # Current transformer: YHDC SCT-013-000, 100 A : 50 mA (current output, needs an external burden)
@@ -30,7 +30,10 @@ NOISE_FLOOR_A = 0.05
 
 # Calibration trim against a reference clamp meter: gain = meter_amps / reported_amps.
 # CAL_GAIN applies to every channel; CHANNEL_CAL_GAIN overrides per channel, e.g. {(0, 3): 1.02}
-CAL_GAIN = 1.0
+# 2026-12-03: 75 W incandescent on #3-5 read 0.585 A on a clamp vs 0.309 A reported. The CTs turned
+# out to have a built-in burden (~20 Ω), so the added 22 Ω resistors roughly halved the signal.
+# Set back to 1.0 if the 22 Ω resistors are removed.
+CAL_GAIN = 1.89
 CHANNEL_CAL_GAIN = {}
 
 ############################ Power ############################

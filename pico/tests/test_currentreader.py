@@ -20,6 +20,13 @@ import lib.CurrentReader as cr_module
 from lib.CurrentReader import calculate_rms, counts_to_amps, remove_noise, to_amps
 
 
+# The math is tested against unit gain; the field calibration in constants.py changes over time
+@pytest.fixture(autouse=True)
+def _unit_gain(monkeypatch):
+    monkeypatch.setattr(cr_module, "CAL_GAIN", 1.0)
+    monkeypatch.setattr(cr_module, "CHANNEL_CAL_GAIN", {})
+
+
 # ---------------------------------------------------------------------------
 # calculate_rms
 # ---------------------------------------------------------------------------
