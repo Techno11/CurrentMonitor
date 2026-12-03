@@ -17,6 +17,7 @@ def main():
     from lib.Wifi import PicoWifi
     from lib.MQTT import PicoMQTTClient
     from lib.OTA import OTA
+    from lib.Voltage import Voltage
 
     boot_msg = boot_reason()
 
@@ -36,6 +37,9 @@ def main():
 
     # Over-the-air updates: listens for install commands, confirms a new version once healthy
     ota = OTA(mqtt, tick=hb.hb)
+
+    # Live mains voltage from Home Assistant (falls back to AC_VOLTS)
+    voltage = Voltage(mqtt)
 
     health_manager = HealthManager(mqtt)
 
@@ -70,8 +74,10 @@ def main():
                 raise RuntimeError("No ADS1115 detected on I2C bus")
 
             # Read and publish current
+            voltage.poll()
+            volts = voltage.get()
             for reading in reader.read_next():
-                mqtt.publish_current(reading["device"], reading["pin"], reading["current"])
+                mqtt.publish_current(reading["device"], reading["pin"], reading["current"], volts)
 
             # Send healthy message if we've recovered, and we've made it here
             health_manager.is_healthy()

@@ -3,7 +3,7 @@
 DEBUG = False
 
 # Software Version
-VERSION = "0.1.3"
+VERSION = "0.1.4"
 
 ############################ Current measurement ############################
 # Current transformer: YHDC SCT-013-000, 100 A : 50 mA (current output, needs an external burden)
@@ -37,8 +37,13 @@ CAL_GAIN = 1.89
 CHANNEL_CAL_GAIN = {}
 
 ############################ Power ############################
-# Line voltage
+# Line voltage, used until a live reading arrives and whenever the live reading goes stale
 AC_VOLTS = 123
+
+# Live voltage: a Home Assistant automation publishes a smart plug's voltage (retained) to
+# <MQTT topic>/voltage. Readings older than VOLTAGE_STALE_S or outside VOLTAGE_RANGE are ignored.
+VOLTAGE_STALE_S = 300
+VOLTAGE_RANGE = (90.0, 140.0)
 
 # Without voltage sensing, amps × volts is apparent power (VA); it equals real power only for
 # resistive loads. POWER_FACTOR scales it to an estimated real power in W.

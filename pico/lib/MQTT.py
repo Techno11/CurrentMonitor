@@ -31,10 +31,10 @@ POWER_UNIT = "VA" if APPARENT_POWER else "W"
 POWER_DEVICE_CLASS = "apparent_power" if APPARENT_POWER else "power"
 
 
-def amps_to_power(amps):
+def amps_to_power(amps, volts=AC_VOLTS):
     if APPARENT_POWER:
-        return amps * AC_VOLTS
-    return amps * AC_VOLTS * POWER_FACTOR
+        return amps * volts
+    return amps * volts * POWER_FACTOR
 
 
 # Home Assistant publishes "online" here whenever it (re)starts
@@ -252,9 +252,9 @@ class PicoMQTTClient:
             self.pending_logs.pop(0)
 
     # Publish Measured Current to MQTT
-    def publish_current(self, device, pin, data):
+    def publish_current(self, device, pin, data, volts=AC_VOLTS):
         # Calculate power
-        calc = round(amps_to_power(data), 2)
+        calc = round(amps_to_power(data, volts), 2)
 
         # Check if the data has changed
         whole_number = int(calc)
